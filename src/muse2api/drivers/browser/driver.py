@@ -309,8 +309,17 @@ class BrowserDriver(MuseDriver):
                 # The pool caps requests per account, so this only waits out a tab
                 # that is still being closed.
                 await self._tab_cond.wait()
-        for t in dead:
-            await self._close_tab(t)
+        if dead:
+            try:
+                await asyncio.shield(asyncio.gather(*(self._close_tab(t) for t in dead)))
+            except BaseException:
+                async with self._tab_cond:
+                    if tab is not None:
+                        tab.busy = False
+                    else:
+                        self._opening[account.id] -= 1
+                    self._tab_cond.notify_all()
+                raise
         if tab:
             return tab
         try:
@@ -409,7 +418,7 @@ class BrowserDriver(MuseDriver):
             await session.send(f"{domain}.enable")
         if hosts := self.settings.block_hosts:
             # Backs up --host-resolver-rules, which a browser proxy bypasses.
-            with contextlib.suppress(CDPError, TimeoutError):
+            with contextlib.suppress(CDPError, TimeoutError, asyncio.TimeoutError):
                 await session.send("Network.setBlockedURLs",
                                    {"urls": blocked_url_patterns(hosts)})
         await session.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
@@ -592,7 +601,7 @@ class BrowserDriver(MuseDriver):
     async def _soft_new_thread(self, tab: Tab) -> bool:
         """Switch an already loaded muse.ai page to a blank thread without reloading it.
         False means the caller should fall back to a full navigation."""
-        with contextlib.suppress(CDPError, TimeoutError):
+        with contextlib.suppress(CDPError, TimeoutError, asyncio.TimeoutError):
             if not await tab.session.evaluate(dom.SOFT_NEW_THREAD, timeout=5.0):
                 return False
             deadline = time.monotonic() + self._SOFT_NAV_TIMEOUT
@@ -612,7 +621,7 @@ class BrowserDriver(MuseDriver):
         while time.monotonic() < deadline:
             await asyncio.sleep(0.25)
             # A busy page can leave Runtime.evaluate unanswered while it loads; poll again.
-            with contextlib.suppress(CDPError, TimeoutError):
+            with contextlib.suppress(CDPError, TimeoutError, asyncio.TimeoutError):
                 state = await tab.session.evaluate(dom.PAGE_STATE, timeout=5.0) or {}
                 # Ready is not enough: the app may have redirected the
                 # navigation back to the previous thread, whose composer would
@@ -1658,7 +1667,7 @@ class BrowserDriver(MuseDriver):
             # re-issues hatch_sess to its own page now and then, so the current value
             # exists only in the browser context: start from it, so the saved account
             # holds the jar the page is actually using.
-            with contextlib.suppress(CDPError, TimeoutError):
+            with contextlib.suppress(CDPError, TimeoutError, asyncio.TimeoutError):
                 seen, seen_exp = await self._read_cookies(live[0].session)
                 wanted = set(jar) | set(muse.SESSION_COOKIES) | set(muse.OPTIONAL_SESSION_COOKIES)
                 for name in wanted & set(seen):
@@ -1687,7 +1696,7 @@ class BrowserDriver(MuseDriver):
                 "cookies": {k: info.cookies[k] for k in rotated if k in info.cookies},
                 "cookie_expires": info.cookie_expires,
             })
-            with contextlib.suppress(CDPError, TimeoutError):
+            with contextlib.suppress(CDPError, TimeoutError, asyncio.TimeoutError):
                 await self._set_cookies(live[0].session, update)
                 return info
         # Otherwise retire the account's tabs so new ones load the rotated cookies; a

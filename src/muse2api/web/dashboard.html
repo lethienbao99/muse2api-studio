@@ -1882,8 +1882,15 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
 
   async function loadFilmDetail(force) {
     if (!filmState.sel) { filmState.current = null; filmState.sig = ""; renderFilmDetail(); return; }
-    const isSeries = filmState.sel.startsWith("series_");
-    const f = await api(`/admin/${isSeries ? "series" : "films"}/${encodeURIComponent(filmState.sel)}`);
+    const id = filmState.sel, isSeries = id.startsWith("series_");
+    let f;
+    try {
+      f = await api(`/admin/${isSeries ? "series" : "films"}/${encodeURIComponent(id)}`);
+    } catch (err) {
+      if (id !== filmState.sel) return;
+      throw err;
+    }
+    if (id !== filmState.sel) return;
     const sig = `${f.id}|${f.updated_at}|${f.running}` + (isSeries ? f.films.map((x) => `|${x.id}${x.status}${x.progress}`).join("") : "");
     if (!force && sig === filmState.sig) return;
     // Do not wipe what the user is typing into a shot.
@@ -2700,7 +2707,15 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
         renderApiVideos();
         return;
       }
-      const b = await api(`/admin/batches/${encodeURIComponent(st.sel)}`);
+      const id = st.sel;
+      let b;
+      try {
+        b = await api(`/admin/batches/${encodeURIComponent(id)}`);
+      } catch (err) {
+        if (id !== st.sel) return;
+        throw err;
+      }
+      if (id !== st.sel) return;
       const sig = `${b.id}|${b.updated_at}|${b.running}`;
       if (!force && sig === st.sig) return;
       const a = document.activeElement;

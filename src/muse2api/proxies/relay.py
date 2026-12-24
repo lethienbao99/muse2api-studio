@@ -109,18 +109,22 @@ async def _http_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 async def _dial(up: Upstream, host: str | None, port: int,
                 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """Connect to the upstream and, given a ``host``, open a tunnel to it."""
-    writer = None
+    writer: asyncio.StreamWriter | None = None
+
+    async def connect() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        nonlocal writer
+        reader, writer = await asyncio.open_connection(up.host, up.port, limit=_HEAD_LIMIT)
+        if host is not None:
+            handshake = _socks5 if up.scheme == "socks5" else _http_connect
+            await handshake(reader, writer, up, host, port)
+        return reader, writer
+
     try:
-        async with asyncio.timeout(CONNECT_TIMEOUT):
-            reader, writer = await asyncio.open_connection(up.host, up.port, limit=_HEAD_LIMIT)
-            if host is not None:
-                handshake = _socks5 if up.scheme == "socks5" else _http_connect
-                await handshake(reader, writer, up, host, port)
-            return reader, writer
+        return await asyncio.wait_for(connect(), CONNECT_TIMEOUT)
     except BaseException as exc:
         if writer:
             writer.close()
-        if isinstance(exc, TimeoutError):
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
             message = "the proxy did not answer in time"
             raise RelayError(message) from None
         if isinstance(exc, (asyncio.IncompleteReadError, asyncio.LimitOverrunError)):
@@ -175,7 +179,7 @@ class Relay:
             await self._serve(reader, writer)
         except asyncio.CancelledError:
             pass  # stop() cut the connection
-        except (OSError, EOFError, asyncio.LimitOverrunError, TimeoutError):
+        except (OSError, EOFError, asyncio.LimitOverrunError, asyncio.TimeoutError):
             pass  # either side went away
         finally:
             if task:
@@ -183,8 +187,7 @@ class Relay:
             writer.close()
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        async with asyncio.timeout(CONNECT_TIMEOUT):
-            head = await reader.readuntil(b"\r\n\r\n")
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
         lines = head[:-4].decode("latin-1").split("\r\n")
         try:
             method, target, _ = lines[0].split(" ", 2)

@@ -137,8 +137,6 @@ class BatchMaker:
         self.batches: dict[str, Batch] = {}
         self._runs: dict[str, asyncio.Task[None]] = {}
         self._queue = asyncio.Lock()
-        self._extra: dict[str, set[int]] = {}
-        """Items asked for one more image (``regenerate``), per batch."""
 
     # ---- storage ----
 
@@ -322,17 +320,18 @@ class BatchMaker:
             for p in (made, out):
                 p.unlink(missing_ok=True)
 
-    def start(self, batch_id: str) -> Batch:
+    def start(self, batch_id: str, *, only: Item | None = None) -> Batch:
         batch = self.get(batch_id)
         if batch_id in self._runs:
             return batch
-        for it in batch.items:
+        items = [only] if only is not None else batch.items
+        for it in items:
             if it.status in (ItemStatus.FAILED, ItemStatus.SKIPPED):
                 it.status, it.error = ItemStatus.PENDING, None
         batch.status, batch.error = BatchStatus.QUEUED, None
         batch.message = "Đang chờ lô trước chạy xong…" if self._queue.locked() else "Đang bắt đầu…"
         self.save(batch)
-        task = asyncio.create_task(self._run(batch), name=f"batch:{batch.id}")
+        task = asyncio.create_task(self._run(batch, items), name=f"batch:{batch.id}")
         self._runs[batch.id] = task
         task.add_done_callback(lambda _t, bid=batch.id: self._runs.pop(bid, None))
         return batch
@@ -385,8 +384,8 @@ class BatchMaker:
         batch = self._idle(batch_id)
         it = self._item(batch, n)
         it.status, it.error = ItemStatus.PENDING, None
-        self._extra[batch.id] = {*self._extra.get(batch.id, set()), n}
-        return self.start(batch_id)
+        it.extra_pending = True
+        return self.start(batch_id, only=it)
 
     def continue_video(self, batch_id: str, n: int, name: str, prompt: str,
                        mode: str = "extend") -> Batch:
@@ -415,7 +414,7 @@ class BatchMaker:
                    refs=[name], video_mode=mode)  # type: ignore[arg-type]
         batch.items.append(new)
         self.save(batch)
-        return self.start(batch_id)
+        return self.start(batch_id, only=new)
 
     def remove_image(self, batch_id: str, n: int, name: str) -> Batch:
         batch = self._idle(batch_id)
@@ -439,12 +438,12 @@ class BatchMaker:
 
     # ---- run ----
 
-    async def _run(self, batch: Batch) -> None:
+    async def _run(self, batch: Batch, items: list[Item]) -> None:
         async with self._queue:
             batch.status, batch.message = BatchStatus.RUNNING, "Đang tạo ảnh…"
             self.save(batch)
             try:
-                await self._images(batch)
+                await self._images(batch, items)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -460,13 +459,12 @@ class BatchMaker:
             batch.message = f"Xong {done}/{total} mục."
             self.save(batch)
 
-    def _todo(self, batch: Batch) -> list[tuple[Item, int]]:
+    def _todo(self, batch: Batch, items: list[Item]) -> list[tuple[Item, int]]:
         """(item, how many images to make) for every item still short of images."""
-        extra = self._extra.pop(batch.id, set())
         jobs: list[tuple[Item, int]] = []
-        for it in batch.items:
+        for it in items:
             want = batch.per_item - len(it.images)
-            if it.n in extra:
+            if it.extra_pending:
                 jobs.append((it, max(want, 1)))
             elif want > 0:
                 jobs.append((it, want))
@@ -502,8 +500,8 @@ class BatchMaker:
                     raise
         return await self._generate(batch, it)
 
-    async def _images(self, batch: Batch) -> None:
-        jobs = self._todo(batch)
+    async def _images(self, batch: Batch, items: list[Item]) -> None:
+        jobs = self._todo(batch, items)
         what = WHAT[batch.kind]
         total = sum(count for _, count in jobs)
         left = {it.n: count for it, count in jobs}
@@ -527,6 +525,7 @@ class BatchMaker:
             try:
                 data, mime = await self._generate_somewhere(batch, it)
                 it.images.append(self._store(batch, it, data, mime))
+                it.extra_pending = False
             except (UpstreamQuotaError, NoAccountAvailable) as exc:
                 out_of_quota.append(f"Hết lượt tạo {what} hoặc không còn tài khoản: {_short(exc)}")
                 errors[it.n] = _short(exc)
@@ -573,12 +572,15 @@ class BatchMaker:
         return f"{it.prompt.rstrip('. ')}. Style: {batch.style}" if batch.style else it.prompt
 
     def _ref_images(self, batch: Batch, it: Item) -> list[InputImage]:
-        """The item's reference files that still exist (images, video or audio clips)."""
+        """Load every reference or fail before requesting a different result."""
         out: list[InputImage] = []
         for name in it.refs:
             p = self.root / batch.id / name
-            if p.is_file():
-                out.append(InputImage(p.read_bytes(), MIME_BY_EXT.get(p.suffix.lower(), "image/png")))
+            try:
+                data = p.read_bytes()
+            except FileNotFoundError as exc:
+                raise InvalidRequest(f"Thiếu tệp tham chiếu: {name}. Hãy tải lại tệp.") from exc
+            out.append(InputImage(data, MIME_BY_EXT.get(p.suffix.lower(), "image/png")))
         return out
 
     def _video_request(self, batch: Batch, it: Item) -> VideoRequest:
@@ -597,7 +599,6 @@ class BatchMaker:
                             timeout=self.settings.video_timeout)
 
     async def _generate(self, batch: Batch, it: Item) -> tuple[bytes, str]:
-        refs = self._ref_images(batch, it)
         if batch.kind == "video":
             req = self._video_request(batch, it)
             result = await self.gateway.generate_video(req)
@@ -607,6 +608,7 @@ class BatchMaker:
             if it.sound_from:
                 return await self._with_sound(batch, it, result.data, result.mime)
             return result.data, result.mime
+        refs = self._ref_images(batch, it)
         image_req = ImageRequest(prompt=self._prompt(batch, it), model=resolve_model(None, "image").id,
                                  size=_size(it), n=1, reference_images=refs,
                                  timeout=self.settings.image_timeout)
@@ -673,20 +675,22 @@ class BatchMaker:
         rows = io.StringIO()
         writer = csv.writer(rows)
         writer.writerow(["n", "file", "title", "aspect", "prompt"])
-        tmp = d / "images.zip.tmp"
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
-            for it in batch.items:
-                for name in it.images:
-                    if not (d / name).is_file():
-                        continue
-                    out = names[name]
-                    z.writestr(out, self.image_bytes(batch_id, name, out))
-                    writer.writerow([it.n, out, it.title, it.aspect, self._prompt(batch, it)])
-            z.writestr("prompts.csv", "\ufeff" + rows.getvalue())
-            if batch.source:
-                z.writestr("brief.txt", batch.source)
-        target = d / "images.zip"
-        tmp.replace(target)
+        target = d / f"images_{uuid.uuid4().hex}.zip"
+        try:
+            with zipfile.ZipFile(target, "x", zipfile.ZIP_STORED) as z:
+                for it in batch.items:
+                    for name in it.images:
+                        if not (d / name).is_file():
+                            continue
+                        out = names[name]
+                        z.writestr(out, self.image_bytes(batch_id, name, out))
+                        writer.writerow([it.n, out, it.title, it.aspect, self._prompt(batch, it)])
+                z.writestr("prompts.csv", "\ufeff" + rows.getvalue())
+                if batch.source:
+                    z.writestr("brief.txt", batch.source)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
         return target
 
     # ---- views ----

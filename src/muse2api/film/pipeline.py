@@ -276,6 +276,10 @@ class FilmMaker:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+            if task.cancelled() and film.status == FilmStatus.QUEUED:
+                film.status = FilmStatus.CANCELLED
+                film.message = "Đã dừng. Bấm Chạy tiếp để làm nốt."
+                self.save(film)
         return film
 
     async def delete(self, film_id: str) -> None:
@@ -1098,6 +1102,8 @@ class FilmMaker:
                                                    film.options.aspect, refs[:4])
                     shot.image = self._store(film, data, mime, f"shot_{shot.n:02d}", shot.image)
                     shot.status, shot.error = "pending", None
+                    if film.shot(shot.n) is shot and shot.make:
+                        film.needs_render = True
                 except Exception as exc:  # noqa: BLE001
                     shot.status, shot.error = "failed", _short(exc)
                 self.save(film)
@@ -1164,6 +1170,8 @@ class FilmMaker:
                         raise FilmError(message)
                     shot.forget_video()
                     shot.video, shot.status = name, "done"
+                    if film.shot(shot.n) is shot and shot.make:
+                        film.needs_render = True
                     if talk:
                         await self._heard(film, shot, talk, only, info.duration)
                 except (UpstreamQuotaError, NoAccountAvailable) as exc:
@@ -1315,8 +1323,8 @@ class FilmMaker:
         seconds = round(max(MUSIC_SECONDS[0], min(MUSIC_SECONDS[1], length + 1)))
         prompt = (f"Style: {MOOD_MUSIC.get(film.mood, MOOD_MUSIC['calm'])}. It plays under narration in a "
                   f"short film, so keep it unobtrusive. The film: {film.logline or film.options.idea}")
-        async with asyncio.timeout(MUSIC_TIMEOUT):
-            result = await self.gateway.generate_music(MusicRequest(prompt=prompt, duration=seconds))
+        result = await asyncio.wait_for(
+            self.gateway.generate_music(MusicRequest(prompt=prompt, duration=seconds)), MUSIC_TIMEOUT)
         name = self._store(film, result.data, result.mime, "music", None)
         try:
             info = await self.ffmpeg().probe(self.root / film.id / name)

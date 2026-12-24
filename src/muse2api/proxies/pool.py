@@ -229,10 +229,9 @@ class ProxyPool:
     async def _reach(entry: ProxyEntry, host: str, port: int) -> None:
         """Fail in seconds, by name, instead of as a page that never loads."""
         try:
-            async with asyncio.timeout(REACH_TIMEOUT):
-                _, writer = await asyncio.open_connection(host, port)
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), REACH_TIMEOUT)
             writer.close()
-        except (OSError, TimeoutError):
+        except (OSError, asyncio.TimeoutError):
             message = f"Không kết nối được tới proxy {entry.name} ({entry.server})"
             raise ProxyError(message) from None
 
