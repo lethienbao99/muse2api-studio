@@ -322,17 +322,18 @@ class BatchMaker:
             for p in (made, out):
                 p.unlink(missing_ok=True)
 
-    def start(self, batch_id: str) -> Batch:
+    def start(self, batch_id: str, *, only: Item | None = None) -> Batch:
         batch = self.get(batch_id)
         if batch_id in self._runs:
             return batch
-        for it in batch.items:
+        items = [only] if only is not None else batch.items
+        for it in items:
             if it.status in (ItemStatus.FAILED, ItemStatus.SKIPPED):
                 it.status, it.error = ItemStatus.PENDING, None
         batch.status, batch.error = BatchStatus.QUEUED, None
         batch.message = "Đang chờ lô trước chạy xong…" if self._queue.locked() else "Đang bắt đầu…"
         self.save(batch)
-        task = asyncio.create_task(self._run(batch), name=f"batch:{batch.id}")
+        task = asyncio.create_task(self._run(batch, items), name=f"batch:{batch.id}")
         self._runs[batch.id] = task
         task.add_done_callback(lambda _t, bid=batch.id: self._runs.pop(bid, None))
         return batch
@@ -386,7 +387,7 @@ class BatchMaker:
         it = self._item(batch, n)
         it.status, it.error = ItemStatus.PENDING, None
         self._extra[batch.id] = {*self._extra.get(batch.id, set()), n}
-        return self.start(batch_id)
+        return self.start(batch_id, only=it)
 
     def continue_video(self, batch_id: str, n: int, name: str, prompt: str,
                        mode: str = "extend") -> Batch:
@@ -415,7 +416,7 @@ class BatchMaker:
                    refs=[name], video_mode=mode)  # type: ignore[arg-type]
         batch.items.append(new)
         self.save(batch)
-        return self.start(batch_id)
+        return self.start(batch_id, only=new)
 
     def remove_image(self, batch_id: str, n: int, name: str) -> Batch:
         batch = self._idle(batch_id)
@@ -439,12 +440,12 @@ class BatchMaker:
 
     # ---- run ----
 
-    async def _run(self, batch: Batch) -> None:
+    async def _run(self, batch: Batch, items: list[Item]) -> None:
         async with self._queue:
             batch.status, batch.message = BatchStatus.RUNNING, "Đang tạo ảnh…"
             self.save(batch)
             try:
-                await self._images(batch)
+                await self._images(batch, items)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -460,11 +461,11 @@ class BatchMaker:
             batch.message = f"Xong {done}/{total} mục."
             self.save(batch)
 
-    def _todo(self, batch: Batch) -> list[tuple[Item, int]]:
+    def _todo(self, batch: Batch, items: list[Item]) -> list[tuple[Item, int]]:
         """(item, how many images to make) for every item still short of images."""
         extra = self._extra.pop(batch.id, set())
         jobs: list[tuple[Item, int]] = []
-        for it in batch.items:
+        for it in items:
             want = batch.per_item - len(it.images)
             if it.n in extra:
                 jobs.append((it, max(want, 1)))
@@ -502,8 +503,8 @@ class BatchMaker:
                     raise
         return await self._generate(batch, it)
 
-    async def _images(self, batch: Batch) -> None:
-        jobs = self._todo(batch)
+    async def _images(self, batch: Batch, items: list[Item]) -> None:
+        jobs = self._todo(batch, items)
         what = WHAT[batch.kind]
         total = sum(count for _, count in jobs)
         left = {it.n: count for it, count in jobs}
