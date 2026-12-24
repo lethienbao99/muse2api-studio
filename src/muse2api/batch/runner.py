@@ -574,12 +574,15 @@ class BatchMaker:
         return f"{it.prompt.rstrip('. ')}. Style: {batch.style}" if batch.style else it.prompt
 
     def _ref_images(self, batch: Batch, it: Item) -> list[InputImage]:
-        """The item's reference files that still exist (images, video or audio clips)."""
+        """Load every reference or fail before requesting a different result."""
         out: list[InputImage] = []
         for name in it.refs:
             p = self.root / batch.id / name
-            if p.is_file():
-                out.append(InputImage(p.read_bytes(), MIME_BY_EXT.get(p.suffix.lower(), "image/png")))
+            try:
+                data = p.read_bytes()
+            except FileNotFoundError as exc:
+                raise InvalidRequest(f"Thiếu tệp tham chiếu: {name}. Hãy tải lại tệp.") from exc
+            out.append(InputImage(data, MIME_BY_EXT.get(p.suffix.lower(), "image/png")))
         return out
 
     def _video_request(self, batch: Batch, it: Item) -> VideoRequest:
@@ -598,7 +601,6 @@ class BatchMaker:
                             timeout=self.settings.video_timeout)
 
     async def _generate(self, batch: Batch, it: Item) -> tuple[bytes, str]:
-        refs = self._ref_images(batch, it)
         if batch.kind == "video":
             req = self._video_request(batch, it)
             result = await self.gateway.generate_video(req)
@@ -608,6 +610,7 @@ class BatchMaker:
             if it.sound_from:
                 return await self._with_sound(batch, it, result.data, result.mime)
             return result.data, result.mime
+        refs = self._ref_images(batch, it)
         image_req = ImageRequest(prompt=self._prompt(batch, it), model=resolve_model(None, "image").id,
                                  size=_size(it), n=1, reference_images=refs,
                                  timeout=self.settings.image_timeout)

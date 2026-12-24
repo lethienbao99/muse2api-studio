@@ -36,3 +36,17 @@ async def test_targeted_run_leaves_failed_neighbor_for_resume(maker, extend):
     maker.start(batch.id)
     await maker._runs[batch.id]
     assert generate.await_count == 2 and other.status == ItemStatus.DONE
+
+
+@pytest.mark.parametrize(("kind", "name"), [
+    ("image", "photo.png"), ("video", "frame.jpg"), ("video", "source.mp4"), ("video", "voice.wav"),
+])
+async def test_missing_reference_fails_before_generation(maker, kind, name):
+    batch = maker.create(BatchOptions(kind=kind, items=[ItemDraft(prompt="morning")]))
+    item = batch.items[0]
+    item.refs = [name]
+    await maker._runs[batch.id]
+    assert item.status == ItemStatus.FAILED
+    assert "Thiếu tệp tham chiếu" in item.error and name in item.error
+    maker.gateway.generate_image.assert_not_awaited()
+    maker.gateway.generate_video.assert_not_awaited()
