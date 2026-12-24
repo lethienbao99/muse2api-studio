@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -50,3 +51,30 @@ async def test_missing_reference_fails_before_generation(maker, kind, name):
     assert "Thiếu tệp tham chiếu" in item.error and name in item.error
     maker.gateway.generate_image.assert_not_awaited()
     maker.gateway.generate_video.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_resume_owed_extra_after_restart(maker, cancel):
+    batch = maker.create(BatchOptions(items=[ItemDraft(prompt="morning")]))
+    await maker._runs[batch.id]
+    generate = maker.gateway.generate_image
+    started = asyncio.Event()
+
+    async def hold(request):
+        started.set()
+        await asyncio.Event().wait()
+
+    generate.side_effect = hold if cancel else RuntimeError("temporary")
+    maker.regenerate(batch.id, 1)
+    if cancel:
+        await asyncio.wait_for(started.wait(), 1)
+        await maker.cancel(batch.id)
+    else:
+        await maker._runs[batch.id]
+    generate.side_effect = None
+    restored = BatchMaker(maker.settings, maker.gateway)
+    await restored.load()
+    for _ in range(2):
+        restored.start(batch.id)
+        await restored._runs[batch.id]
+        assert len(restored.get(batch.id).items[0].images) == 2

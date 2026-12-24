@@ -137,8 +137,6 @@ class BatchMaker:
         self.batches: dict[str, Batch] = {}
         self._runs: dict[str, asyncio.Task[None]] = {}
         self._queue = asyncio.Lock()
-        self._extra: dict[str, set[int]] = {}
-        """Items asked for one more image (``regenerate``), per batch."""
 
     # ---- storage ----
 
@@ -386,7 +384,7 @@ class BatchMaker:
         batch = self._idle(batch_id)
         it = self._item(batch, n)
         it.status, it.error = ItemStatus.PENDING, None
-        self._extra[batch.id] = {*self._extra.get(batch.id, set()), n}
+        it.extra_pending = True
         return self.start(batch_id, only=it)
 
     def continue_video(self, batch_id: str, n: int, name: str, prompt: str,
@@ -463,11 +461,10 @@ class BatchMaker:
 
     def _todo(self, batch: Batch, items: list[Item]) -> list[tuple[Item, int]]:
         """(item, how many images to make) for every item still short of images."""
-        extra = self._extra.pop(batch.id, set())
         jobs: list[tuple[Item, int]] = []
         for it in items:
             want = batch.per_item - len(it.images)
-            if it.n in extra:
+            if it.extra_pending:
                 jobs.append((it, max(want, 1)))
             elif want > 0:
                 jobs.append((it, want))
@@ -528,6 +525,7 @@ class BatchMaker:
             try:
                 data, mime = await self._generate_somewhere(batch, it)
                 it.images.append(self._store(batch, it, data, mime))
+                it.extra_pending = False
             except (UpstreamQuotaError, NoAccountAvailable) as exc:
                 out_of_quota.append(f"Hết lượt tạo {what} hoặc không còn tài khoản: {_short(exc)}")
                 errors[it.n] = _short(exc)

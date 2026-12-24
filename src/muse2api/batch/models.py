@@ -105,6 +105,7 @@ class Item(BaseModel):
     """Reference clip whose sound the finished video gets (it keeps the clip's timing)."""
     images: list[str] = Field(default_factory=list[str])
     """Generated files: images, or videos in a ``kind="video"`` batch."""
+    extra_pending: bool = False
     status: ItemStatus = ItemStatus.PENDING
     error: str | None = None
 
