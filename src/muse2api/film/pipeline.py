@@ -1098,6 +1098,8 @@ class FilmMaker:
                                                    film.options.aspect, refs[:4])
                     shot.image = self._store(film, data, mime, f"shot_{shot.n:02d}", shot.image)
                     shot.status, shot.error = "pending", None
+                    if film.shot(shot.n) is shot and shot.make:
+                        film.needs_render = True
                 except Exception as exc:  # noqa: BLE001
                     shot.status, shot.error = "failed", _short(exc)
                 self.save(film)
@@ -1164,6 +1166,8 @@ class FilmMaker:
                         raise FilmError(message)
                     shot.forget_video()
                     shot.video, shot.status = name, "done"
+                    if film.shot(shot.n) is shot and shot.make:
+                        film.needs_render = True
                     if talk:
                         await self._heard(film, shot, talk, only, info.duration)
                 except (UpstreamQuotaError, NoAccountAvailable) as exc:
