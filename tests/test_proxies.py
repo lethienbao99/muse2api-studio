@@ -8,6 +8,7 @@ import contextlib
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -17,7 +18,7 @@ from muse2api.accounts.model import Account
 from muse2api.config import Settings
 from muse2api.drivers.browser.driver import BrowserDriver, Tab
 from muse2api.errors import InvalidRequest
-from muse2api.proxies import ProxyError, ProxyPool
+from muse2api.proxies import ProxyError, ProxyPool, relay
 from muse2api.proxies.pool import parse_proxy
 from muse2api.proxies.relay import Relay, Upstream
 from muse2api.proxies.wireguard import Tunnel, parse_conf
@@ -169,6 +170,15 @@ def test_relay_reports_a_rejected_login_without_the_password(kind: str) -> None:
             assert b"rejected the username or password" in answer
             assert b"wrong-pw" not in answer
     asyncio.run(run())
+
+
+async def test_dial_timeout_closes_open_writer(monkeypatch):
+    writer = Mock()
+    monkeypatch.setattr(asyncio, "open_connection", AsyncMock(return_value=(Mock(), writer)))
+    monkeypatch.setattr(relay, "_http_connect", AsyncMock(side_effect=asyncio.TimeoutError))
+    with pytest.raises(relay.RelayError, match="in time"):
+        await relay._dial(Upstream("http", "localhost", 1234), "localhost", 8080)
+    writer.close.assert_called_once()
 
 
 def test_stopping_a_relay_cuts_open_tunnels() -> None:

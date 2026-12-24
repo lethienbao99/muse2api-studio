@@ -1323,8 +1323,8 @@ class FilmMaker:
         seconds = round(max(MUSIC_SECONDS[0], min(MUSIC_SECONDS[1], length + 1)))
         prompt = (f"Style: {MOOD_MUSIC.get(film.mood, MOOD_MUSIC['calm'])}. It plays under narration in a "
                   f"short film, so keep it unobtrusive. The film: {film.logline or film.options.idea}")
-        async with asyncio.timeout(MUSIC_TIMEOUT):
-            result = await self.gateway.generate_music(MusicRequest(prompt=prompt, duration=seconds))
+        result = await asyncio.wait_for(
+            self.gateway.generate_music(MusicRequest(prompt=prompt, duration=seconds)), MUSIC_TIMEOUT)
         name = self._store(film, result.data, result.mime, "music", None)
         try:
             info = await self.ffmpeg().probe(self.root / film.id / name)

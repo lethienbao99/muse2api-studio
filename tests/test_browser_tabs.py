@@ -62,6 +62,16 @@ async def test_cancel_while_disposing_stale_tabs(driver, reuse):
     assert all(tab.session.closed for tab in stale)
 
 
+async def test_soft_navigation_handles_asyncio_timeout(driver):
+    tab = await driver._open_tab(ACC)
+
+    async def timed_out(*args, **kwargs):
+        raise asyncio.TimeoutError
+
+    tab.session.evaluate = timed_out
+    assert not await driver._soft_new_thread(tab)
+
+
 async def test_parallel_checkouts_get_separate_tabs(driver):
     t1 = await driver._checkout(ACC)
     t2 = await driver._checkout(ACC)
