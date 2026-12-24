@@ -276,6 +276,10 @@ class FilmMaker:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+            if task.cancelled() and film.status == FilmStatus.QUEUED:
+                film.status = FilmStatus.CANCELLED
+                film.message = "Đã dừng. Bấm Chạy tiếp để làm nốt."
+                self.save(film)
         return film
 
     async def delete(self, film_id: str) -> None:

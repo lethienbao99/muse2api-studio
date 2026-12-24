@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from muse2api.film.models import Film, FilmOptions, Shot
+from muse2api.film.models import Film, FilmOptions, FilmStatus, Shot
 from muse2api.film.pipeline import FilmMaker
 
 
@@ -26,3 +26,14 @@ async def test_recovered_media_invalidates_cut(settings, clip):
         assert film.shots[0].image
     assert not film.shots[1].image
     assert Film.model_validate_json((maker.dir_of(film.id) / "film.json").read_bytes()).needs_render
+
+
+async def test_cancel_before_first_task_turn(settings):
+    maker = FilmMaker(settings, AsyncMock())
+    film = maker.create(FilmOptions(idea="Rainy morning"))
+    await maker.cancel(film.id)
+    assert film.status == FilmStatus.CANCELLED
+    assert film.id not in maker._runs
+    restored = FilmMaker(settings, AsyncMock())
+    await restored.load()
+    assert restored.get(film.id).status == FilmStatus.CANCELLED
