@@ -29,6 +29,7 @@ from typing import Any
 
 from ..config import Settings
 from ..core.models import resolve_model
+from ..deadline import deadline
 from ..drivers.base import ChatRequest, ImageRequest, InputImage, MusicRequest, VideoRequest
 from ..errors import (
     InvalidRequest,
@@ -1323,8 +1324,8 @@ class FilmMaker:
         seconds = round(max(MUSIC_SECONDS[0], min(MUSIC_SECONDS[1], length + 1)))
         prompt = (f"Style: {MOOD_MUSIC.get(film.mood, MOOD_MUSIC['calm'])}. It plays under narration in a "
                   f"short film, so keep it unobtrusive. The film: {film.logline or film.options.idea}")
-        result = await asyncio.wait_for(
-            self.gateway.generate_music(MusicRequest(prompt=prompt, duration=seconds)), MUSIC_TIMEOUT)
+        async with deadline(MUSIC_TIMEOUT):
+            result = await self.gateway.generate_music(MusicRequest(prompt=prompt, duration=seconds))
         name = self._store(film, result.data, result.mime, "music", None)
         try:
             info = await self.ffmpeg().probe(self.root / film.id / name)

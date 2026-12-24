@@ -16,7 +16,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 from ...batch.models import AnalyzeRequest, Aspect, BatchOptions, Kind
 from ...batch.runner import slug
@@ -143,10 +143,24 @@ def get_batch_zip(batch_id: str, svc: SvcDep) -> FileResponse:
     batch = svc.batches.get(batch_id)
     path = svc.batches.build_zip(batch_id)
     filename = f"{slug(batch.title, 60)}.zip"
-    return FileResponse(path, media_type="application/zip",
-                        background=BackgroundTask(path.unlink, missing_ok=True),
+    return _OneTimeFile(path, media_type="application/zip",
                         headers={"Content-Disposition": _attachment(filename),
                                  "Cache-Control": "no-store"})
+
+
+class _OneTimeFile(FileResponse):
+    """Deletes its file however the response ends. A background task is skipped when the
+    range is refused (416) or the client goes away."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._remove()
+
+    def _remove(self) -> None:
+        # Not awaited in a thread: this also runs while the request is being cancelled.
+        Path(self.path).unlink(missing_ok=True)
 
 
 def _attachment(filename: str) -> str:

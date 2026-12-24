@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 from pydantic import BaseModel, Field
 
+from ..deadline import deadline
 from ..errors import InvalidRequest, NotFound, UpstreamError
 from .relay import Relay, Upstream, split_host_port
 from .wireguard import Tunnel, find_wireproxy, parse_conf
@@ -229,7 +230,8 @@ class ProxyPool:
     async def _reach(entry: ProxyEntry, host: str, port: int) -> None:
         """Fail in seconds, by name, instead of as a page that never loads."""
         try:
-            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), REACH_TIMEOUT)
+            async with deadline(REACH_TIMEOUT):
+                _, writer = await asyncio.open_connection(host, port)
             writer.close()
         except (OSError, asyncio.TimeoutError):
             message = f"Không kết nối được tới proxy {entry.name} ({entry.server})"

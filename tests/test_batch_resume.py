@@ -94,6 +94,22 @@ async def test_zip_downloads_have_independent_lifetimes(maker):
         assert zipfile.is_zipfile(stream)
     for response in (first, second):
         assert zipfile.is_zipfile(response.path)
-        scope = {"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}
-        await response(scope, AsyncMock(), AsyncMock())
+        await _send(response)
         assert not await asyncio.to_thread(Path(response.path).exists)
+
+
+async def _send(response, headers=(), send=None):
+    scope = {"type": "http", "method": "GET", "headers": list(headers), "asgi": {"spec_version": "2.4"}}
+    await response(scope, AsyncMock(), send or AsyncMock())
+
+
+async def test_zip_is_removed_when_the_download_ends_early(maker):
+    batch = maker.create(BatchOptions(items=[ItemDraft(prompt="morning")]))
+    await maker._runs[batch.id]
+    services = Mock(batches=maker)
+    send = AsyncMock()
+    await _send(get_batch_zip(batch.id, services), [(b"range", b"bytes=99999999-")], send)
+    assert send.await_args_list[0].args[0]["status"] == 416
+    with pytest.raises(RuntimeError):
+        await _send(get_batch_zip(batch.id, services), send=AsyncMock(side_effect=RuntimeError("gone")))
+    assert not await asyncio.to_thread(lambda: list(maker.dir_of(batch.id).glob("*.zip")))
