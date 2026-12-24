@@ -309,8 +309,17 @@ class BrowserDriver(MuseDriver):
                 # The pool caps requests per account, so this only waits out a tab
                 # that is still being closed.
                 await self._tab_cond.wait()
-        for t in dead:
-            await self._close_tab(t)
+        if dead:
+            try:
+                await asyncio.shield(asyncio.gather(*(self._close_tab(t) for t in dead)))
+            except BaseException:
+                async with self._tab_cond:
+                    if tab is not None:
+                        tab.busy = False
+                    else:
+                        self._opening[account.id] -= 1
+                    self._tab_cond.notify_all()
+                raise
         if tab:
             return tab
         try:

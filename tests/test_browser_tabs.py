@@ -35,6 +35,33 @@ def driver(tmp_path, monkeypatch) -> BrowserDriver:
 ACC = Account(id="a0", cookies={"hatch_sess": "x"})
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+async def test_cancel_while_disposing_stale_tabs(driver, reuse):
+    stale = [await driver._open_tab(ACC) for _ in range(2)]
+    for tab in stale:
+        tab.stale = True
+    idle = await driver._open_tab(ACC)
+    driver._tabs[ACC.id] = stale + ([idle] if reuse else [])
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_close():
+        closing.set()
+        await release.wait()
+        stale[0].session.closed = True
+
+    stale[0].session.close = slow_close
+    checkout = asyncio.create_task(driver._checkout(ACC))
+    await asyncio.wait_for(closing.wait(), 1)
+    checkout.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await checkout
+    await asyncio.sleep(0)
+    assert not driver._opening.get(ACC.id)
+    assert not idle.busy
+    assert all(tab.session.closed for tab in stale)
+
+
 async def test_parallel_checkouts_get_separate_tabs(driver):
     t1 = await driver._checkout(ACC)
     t2 = await driver._checkout(ACC)
