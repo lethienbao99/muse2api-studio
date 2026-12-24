@@ -581,3 +581,13 @@ async def test_browser_set_cookies_host_prefix_uses_url():
     host = by_name["__Host-hatch_one_tap"]  # type: ignore[unsupported-operation]
     assert "domain" not in host  # type: ignore[not-iterable]
     assert host["url"] == "https://muse.ai/" and host["path"] == "/" and host["secure"]  # type: ignore[unsupported-operation]
+
+
+@pytest.mark.parametrize("headers", [
+    {"Authorization": "Bearer LLM_anything"},
+    {"Authorization": "Bearer wrong", "User-Agent": "muse-build/1.0"},
+])
+def test_only_real_keys_are_accepted(client: TestClient, headers: dict[str, str]):
+    assert client.get("/v1/models", headers=headers).status_code == 401
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    assert client.post("/v1/chat/completions", headers=headers, json=body).status_code == 401

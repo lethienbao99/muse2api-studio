@@ -254,6 +254,14 @@ class AccountPool:
         await self.persist()
         return account
 
+    async def save_changes(self, account: Account) -> bool:
+        """Save an account that was changed after a slow call. One removed in the
+        meantime stays removed: returns False."""
+        if self._accounts.get(account.id) is not account:
+            return False
+        await self.upsert(account)
+        return True
+
     async def remove(self, account_id: str) -> bool:
         async with self._cond:
             removed = self._accounts.pop(account_id, None) is not None
@@ -397,7 +405,12 @@ class AccountPool:
             self._inflight[account.id] = max(0, self._inflight[account.id] - 1)
             self._apply_result(account, error, kind)
             self._cond.notify_all()
-        await self.persist()
+        try:
+            await self.persist()
+        except OSError:
+            # On Windows another program can hold the file for a moment. Raising here
+            # would throw away the finished reply or video; the next save catches up.
+            log.exception("could not save the accounts after a request")
 
     def _block_kind_for_quota(self, acc: Account, kind: str) -> None:
         now = time.time()

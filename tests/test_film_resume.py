@@ -2,7 +2,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from muse2api.film.models import Film, FilmOptions, FilmStatus, Shot
+from muse2api.errors import NotFound
+from muse2api.film.models import Character, Dialogue, Film, FilmOptions, FilmStatus, Series, Shot
 from muse2api.film.pipeline import FilmMaker
 
 
@@ -37,3 +38,29 @@ async def test_cancel_before_first_task_turn(settings):
     restored = FilmMaker(settings, AsyncMock())
     await restored.load()
     assert restored.get(film.id).status == FilmStatus.CANCELLED
+
+
+async def test_series_deleted_while_drawing_stays_deleted(settings):
+    maker = FilmMaker(settings, AsyncMock())
+    series = Series(title="Mưa", characters=[Character(id="c1", name="An")])
+    maker.save_series(series)
+
+    async def draw(_req):
+        maker.delete_series(series.id)
+        return [Mock(data=b"image", mime="image/png")]
+
+    maker.gateway.generate_image = draw
+    with pytest.raises(NotFound):
+        await maker.draw_series_character(series, "c1")
+    assert series.id not in maker.series
+    assert not (maker.root / series.id).exists()
+
+
+def test_editing_the_first_line_keeps_its_time(settings):
+    maker = FilmMaker(settings, AsyncMock())
+    film = Film(options=FilmOptions(idea="Rainy morning"), status=FilmStatus.SUCCEEDED,
+                shots=[Shot(n=1, scene_id="s1",
+                            dialogue=Dialogue(speaker="narrator", text="old", at=4))])
+    maker.films[film.id] = film
+    line = maker.update_shot(film.id, 1, {"dialogue": "new"}).shots[0].dialogue
+    assert (line.text, line.at) == ("new", 4)

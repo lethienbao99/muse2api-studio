@@ -206,3 +206,20 @@ def test_reset_clears_the_unsupported_mark(client: TestClient, admin: dict[str, 
     acc.meta["unsupported_kinds"] = ["video"]
     r = client.post(f"/admin/accounts/{acc_id}/reset", headers=admin)
     assert "unsupported_kinds" not in r.json()["account"]["meta"]
+
+
+async def test_finished_request_survives_a_failed_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pool = AccountPool(JsonAccountStore(tmp_path / "acc.json"))
+    await pool.upsert(Account(id="a", cookies={"hatch_sess": "x"}))
+
+    async def locked(_accounts: list[Account]) -> None:
+        raise PermissionError("in use by another program")
+
+    with monkeypatch.context() as m:
+        m.setattr(pool.store, "save", locked)
+        async with pool.lease() as lease:
+            result = lease.account.id
+    assert result == "a"
+    assert pool.stats()["inflight"] == 0
+    await pool.persist()
+    assert (await pool.store.load())[0].success_count == 1

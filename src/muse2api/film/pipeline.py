@@ -319,7 +319,8 @@ class FilmMaker:
                 speaker = "narrator"
             old = (shot.dialogue.text, shot.dialogue.speaker) if shot.dialogue else ("", "")
             if (text, speaker) != old:
-                shot.dialogue = Dialogue(speaker=speaker, text=text) if text else None
+                at = shot.dialogue.at if shot.dialogue else 0.0
+                shot.dialogue = Dialogue(speaker=speaker, text=text, at=at) if text else None
                 self._drop(film, shot.voice)
                 shot.voice, shot.voice_duration = None, None
         if patch.get("more") is not None:
@@ -529,6 +530,10 @@ class FilmMaker:
         c = self.series_character(series, cid)
         self._set_reference(series, c, ref)
         await self._draw(series, c, series.style or DEFAULT_STYLE)
+        if self.series.get(series.id) is not series:  # deleted while drawing
+            shutil.rmtree(self.root / series.id, ignore_errors=True)
+            message = "Bộ phim đã bị xoá trong lúc vẽ"
+            raise NotFound(message)
         self.save_series(series)
 
     def _copy_image(self, src: Film | Series, dst: Film | Series, c: Character) -> str | None:

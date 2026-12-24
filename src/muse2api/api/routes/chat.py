@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -20,6 +21,7 @@ from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
 from ..deps import conversation_key, get_services, require_api_key
+from ..heartbeat import KEEPALIVE, wait_first
 from ..schemas import ChatCompletionRequest
 
 log = logging.getLogger(__name__)
@@ -162,30 +164,6 @@ def _usage_chunk(completion_id: str, created: int, model_name: str,
         "choices": [],
         "usage": _usage(prompt_text, completion_text),
     })
-
-
-async def _collect_first(stream: AsyncIterator[str], svc: Services) -> tuple[str, list[bytes]]:
-    """Pre-fetch the first delta; emit SSE heartbeats while waiting (C4)."""
-    interval = float(svc.settings.stream_heartbeat_interval)
-    if interval <= 0:
-        try:
-            return await anext(stream), []
-        except StopAsyncIteration:
-            return "", []
-    pending = asyncio.ensure_future(anext(stream))
-    heartbeats: list[bytes] = []
-    try:
-        while True:
-            done, _ = await asyncio.wait({pending}, timeout=interval)
-            if done:
-                try:
-                    return pending.result(), heartbeats
-                except StopAsyncIteration:
-                    return "", heartbeats
-            heartbeats.append(b": keepalive\n\n")
-    finally:
-        if not pending.done():
-            pending.cancel()
 
 
 def _available_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
@@ -350,9 +328,13 @@ async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,
     # 200 (headers) has already been committed to the client.
     try:
         if first is None:
-            first, heartbeats = await _collect_first(stream, ctx.svc)
-            for beat in heartbeats:
-                yield beat
+            interval = ctx.svc.settings.stream_heartbeat_interval
+            async with contextlib.aclosing(wait_first(stream, interval)) as waiting:
+                async for text in waiting:
+                    if text is None:
+                        yield KEEPALIVE
+                    else:
+                        first = text
         if ctx.tools:
             async for ev in _stream_tools(stream, ctx, first):
                 yield ev

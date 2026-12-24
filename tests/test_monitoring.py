@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from muse2api.app import create_app
 from muse2api.auth.keys import hash_key
 from muse2api.config import Settings
+from muse2api.core.media import MediaStore
+from muse2api.drivers.mock import MockDriver
 
 
 def _bearer(key: str) -> dict:
@@ -317,3 +323,44 @@ async def test_task_outcome_before_row_and_backfill(settings: Settings):
     assert rows["task_old"]["task_status"] == "failed"
     assert (await log.stats("1h"))["errors"] == 2
     await log.close()
+
+
+def test_housekeeping_survives_an_error_and_the_shutdown_completes(
+        settings: Settings, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("muse2api.app._FLUSH_INTERVAL", 0.01)
+    monkeypatch.setattr("muse2api.app._PRUNE_INTERVAL", 0)
+    driver = MockDriver(delay=0)
+    app = create_app(settings, driver)
+    rounds, stopped, twice = [], [], threading.Event()
+
+    def prune(_age: float) -> int:
+        rounds.append(1)
+        if len(rounds) > 1:
+            twice.set()
+        raise PermissionError("in use")
+
+    async def shutdown() -> None:
+        stopped.append(1)
+
+    app.state.services.media.prune = prune
+    driver.shutdown = shutdown
+    with TestClient(app):
+        assert twice.wait(5)
+    assert stopped
+
+
+def test_media_cleanup_skips_a_file_in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = MediaStore(tmp_path)
+    names = [store.save(b"x", "image/png") for _ in range(3)]
+    for name in names:
+        os.utime(tmp_path / name, (1, 1))
+    unlink = Path.unlink
+
+    def locked(self: Path, *args, **kwargs) -> None:
+        if self.name == names[0]:
+            raise PermissionError("in use")
+        unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    assert store.prune(60) == 2
+    assert [p.name for p in tmp_path.iterdir()] == [names[0]]

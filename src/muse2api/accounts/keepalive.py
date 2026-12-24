@@ -25,22 +25,34 @@ async def renew_account(pool: AccountPool, driver: MuseDriver, account_id: str) 
     acc = pool.get(account_id)
     if acc is None:
         return {"ok": False, "error": "not found"}
+    jar = acc.cookies
+
+    def outdated() -> str | None:
+        """Why the outcome no longer applies: the call takes a while."""
+        if pool.get(account_id) is not acc:
+            return "the account was removed"
+        return None if acc.cookies is jar else "the cookies were replaced"
+
     try:
         info = await driver.renew_session(acc)
     except FeatureNotImplemented as exc:
         return {"ok": False, "error": exc.message}
     except UpstreamAuthError as exc:
+        if reason := outdated():
+            return {"ok": False, "error": reason}
         acc.status = AccountStatus.INVALID
         acc.last_error = exc.message
-        await pool.upsert(acc)
+        await pool.save_changes(acc)
         return {"ok": False, "error": exc.message}
+    if reason := outdated():
+        return {"ok": False, "error": reason}
 
     acc.cookies.update(info.cookies)
     acc.cookie_expires.update(info.cookie_expires)
     acc.meta.update(info.meta)
     acc.meta["renewed_at"] = time.time()
     note_wake(acc, info.meta)
-    await pool.upsert(acc)
+    await pool.save_changes(acc)
     return {"ok": info.ok, "meta": info.meta}
 
 

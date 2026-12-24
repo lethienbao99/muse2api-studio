@@ -221,7 +221,7 @@ async def account_quota(account_id: str,
     snapshot = await svc.driver.quota(acc)
     acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
     await svc.pool.align_quota_blocks(acc.id, reset_time(snapshot.get("resets_at"), time.time()))
-    await svc.pool.upsert(acc)
+    await svc.pool.save_changes(acc)
     return {"account_id": acc.id, "quota": acc.meta["quota"]}
 
 

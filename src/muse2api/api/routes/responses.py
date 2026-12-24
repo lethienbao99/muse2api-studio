@@ -12,6 +12,7 @@ silently dropped (see C3).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -31,6 +32,7 @@ from ...drivers.base import ChatRequest, InputImage
 from ...errors import InvalidRequest, Muse2APIError
 from ...services.container import Services
 from ..deps import conversation_key, get_services, require_api_key
+from ..heartbeat import KEEPALIVE, wait_first
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["responses"], dependencies=[Depends(require_api_key)])
@@ -120,30 +122,6 @@ def _response_object(ids: _ResponseIds, text: str, input_text: str,
             "tool_choice": "auto", "tools": []}
 
 
-async def _collect_first(stream: AsyncIterator[str], svc: Services) -> tuple[str, list[bytes]]:
-    """Pre-fetch the first delta; emit SSE heartbeats while waiting (C4)."""
-    interval = float(svc.settings.stream_heartbeat_interval)
-    if interval <= 0:
-        try:
-            return await anext(stream), []
-        except StopAsyncIteration:
-            return "", []
-    pending = asyncio.ensure_future(anext(stream))
-    heartbeats: list[bytes] = []
-    try:
-        while True:
-            done, _ = await asyncio.wait({pending}, timeout=interval)
-            if done:
-                try:
-                    return pending.result(), heartbeats
-                except StopAsyncIteration:
-                    return "", heartbeats
-            heartbeats.append(b": keepalive\n\n")
-    finally:
-        if not pending.done():
-            pending.cancel()
-
-
 @dataclass(frozen=True)
 class _RespStreamCtx:
     """Bundle passed to the Responses-API streaming event builder."""
@@ -162,9 +140,13 @@ async def _response_events(
     seq = 0
     try:
         if first is None:
-            first, heartbeats = await _collect_first(stream, ctx.svc)
-            for beat in heartbeats:
-                yield beat
+            interval = ctx.svc.settings.stream_heartbeat_interval
+            async with contextlib.aclosing(wait_first(stream, interval)) as waiting:
+                async for text in waiting:
+                    if text is None:
+                        yield KEEPALIVE
+                    else:
+                        first = text
         yield _sse({"type": "response.created", "sequence_number": seq,
                     "response": _response_object(ids, "", ctx.flat.text,
                                                  status="in_progress")})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import ipaddress
 import mimetypes
 import re
@@ -79,13 +80,15 @@ class MediaStore:
         cutoff = time.time() - max_age_seconds
         removed = 0
         for child in self.root.iterdir():
-            if (
-                child.is_file()
-                and _SAFE_NAME.match(child.name)
-                and child.stat().st_mtime < cutoff
-            ):
-                child.unlink()
-                removed += 1
+            # A file someone is watching cannot be deleted on Windows: next round.
+            with contextlib.suppress(OSError):
+                if (
+                    child.is_file()
+                    and _SAFE_NAME.match(child.name)
+                    and child.stat().st_mtime < cutoff
+                ):
+                    child.unlink()
+                    removed += 1
         return removed
 
     @staticmethod
