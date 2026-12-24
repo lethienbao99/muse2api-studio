@@ -16,6 +16,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from ...batch.models import AnalyzeRequest, Aspect, BatchOptions, Kind
 from ...batch.runner import slug
@@ -143,6 +144,7 @@ def get_batch_zip(batch_id: str, svc: SvcDep) -> FileResponse:
     path = svc.batches.build_zip(batch_id)
     filename = f"{slug(batch.title, 60)}.zip"
     return FileResponse(path, media_type="application/zip",
+                        background=BackgroundTask(path.unlink, missing_ok=True),
                         headers={"Content-Disposition": _attachment(filename),
                                  "Cache-Control": "no-store"})
 

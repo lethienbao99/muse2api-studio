@@ -1,8 +1,11 @@
 import asyncio
+import zipfile
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from muse2api.api.routes.batches import get_batch_zip
 from muse2api.batch.models import BatchOptions, ItemDraft, ItemStatus
 from muse2api.batch.runner import BatchMaker
 
@@ -78,3 +81,19 @@ async def test_resume_owed_extra_after_restart(maker, cancel):
         restored.start(batch.id)
         await restored._runs[batch.id]
         assert len(restored.get(batch.id).items[0].images) == 2
+
+
+async def test_zip_downloads_have_independent_lifetimes(maker):
+    batch = maker.create(BatchOptions(items=[ItemDraft(prompt="morning")]))
+    await maker._runs[batch.id]
+    services = Mock(batches=maker)
+    first = get_batch_zip(batch.id, services)
+    with await asyncio.to_thread(Path(first.path).open, "rb") as stream:
+        second = get_batch_zip(batch.id, services)
+        assert first.path != second.path
+        assert zipfile.is_zipfile(stream)
+    for response in (first, second):
+        assert zipfile.is_zipfile(response.path)
+        scope = {"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}
+        await response(scope, AsyncMock(), AsyncMock())
+        assert not await asyncio.to_thread(Path(response.path).exists)

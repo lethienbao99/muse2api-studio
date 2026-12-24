@@ -675,20 +675,22 @@ class BatchMaker:
         rows = io.StringIO()
         writer = csv.writer(rows)
         writer.writerow(["n", "file", "title", "aspect", "prompt"])
-        tmp = d / "images.zip.tmp"
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
-            for it in batch.items:
-                for name in it.images:
-                    if not (d / name).is_file():
-                        continue
-                    out = names[name]
-                    z.writestr(out, self.image_bytes(batch_id, name, out))
-                    writer.writerow([it.n, out, it.title, it.aspect, self._prompt(batch, it)])
-            z.writestr("prompts.csv", "\ufeff" + rows.getvalue())
-            if batch.source:
-                z.writestr("brief.txt", batch.source)
-        target = d / "images.zip"
-        tmp.replace(target)
+        target = d / f"images_{uuid.uuid4().hex}.zip"
+        try:
+            with zipfile.ZipFile(target, "x", zipfile.ZIP_STORED) as z:
+                for it in batch.items:
+                    for name in it.images:
+                        if not (d / name).is_file():
+                            continue
+                        out = names[name]
+                        z.writestr(out, self.image_bytes(batch_id, name, out))
+                        writer.writerow([it.n, out, it.title, it.aspect, self._prompt(batch, it)])
+                z.writestr("prompts.csv", "\ufeff" + rows.getvalue())
+                if batch.source:
+                    z.writestr("brief.txt", batch.source)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
         return target
 
     # ---- views ----
